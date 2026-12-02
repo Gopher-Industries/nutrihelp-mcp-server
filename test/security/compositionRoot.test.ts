@@ -329,8 +329,10 @@ describe('the composition root', () => {
       'the registry is given the per-app authorization lookup, which is the ONLY way dispatch can read what the request established. Omit it and every tool refuses'
     ).toMatch(/\bauthorizationFor,/);
     expect(source).toContain('createAuditWriter(');
-    expect(options, 'the production registry receives the backend audit writer').toMatch(
-      /auditEnqueue:\s*auditWriter/
+    expect(source).toContain('createAuditOutbox(');
+    expect(source).toContain('outbox.start()');
+    expect(options, 'the registry uses durable completion delivery').toMatch(
+      /auditEnqueue:\s*outbox\.write/
     );
     expect(
       options,

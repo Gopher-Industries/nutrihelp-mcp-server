@@ -13,7 +13,10 @@ import { unavailableConfirmations } from '../support/confirmationFixture.ts';
 vi.mock('../../src/config/index.ts', () => ({ loadConfig: vi.fn() }));
 vi.mock('../../src/upstream/client.ts', () => ({ connectKeyValue: vi.fn() }));
 vi.mock('../../src/transport/http.ts', () => ({ createHttpApp: vi.fn() }));
-vi.mock('../../src/consent/confirmation.ts', () => ({ createConfirmationStore: vi.fn() }));
+vi.mock(import('../../src/consent/confirmation.ts'), async (original) => ({
+  ...(await original()),
+  createConfirmationStore: vi.fn(),
+}));
 vi.mock('../../src/tools/registry.ts', () => ({
   registerTools: vi.fn(),
 }));
@@ -45,7 +48,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(loadConfig).mockReturnValue(config);
   closeRedis = vi.fn();
-  vi.mocked(connectKeyValue).mockResolvedValue({ eval: vi.fn(), close: closeRedis });
+  vi.mocked(connectKeyValue).mockResolvedValue({
+    eval: vi.fn().mockResolvedValue(null),
+    close: closeRedis,
+  });
   vi.mocked(createConfirmationStore).mockReturnValue(unavailableConfirmations);
   listener = Object.assign(new EventEmitter(), {
     close: vi.fn(() => {

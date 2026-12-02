@@ -66,21 +66,23 @@ describe('direct audit acknowledgements', () => {
     expect(JSON.parse(body)).toEqual({ events: [start] });
     expect(payload.body_sha256).toBe(createHash('sha256').update(body).digest('hex'));
   });
-  it('retries only the same completion bytes using a fresh assertion', async () => {
+  it('signs each worker attempt separately and accepts only the matching final acknowledgement', async () => {
     post
       .mockRejectedValueOnce(new Error('unavailable'))
       .mockResolvedValueOnce(ack(done.event_id, 'started'))
       .mockResolvedValueOnce(ack(done.event_id, 'completion'));
+    await expect(write(done, () => 1200)).rejects.toThrow();
+    await expect(write(done, () => 1200)).rejects.toThrow('unacknowledged');
     await write(done, () => 1200);
     expect(post).toHaveBeenCalledTimes(3);
     expect(new Set(post.mock.calls.map((call) => call[1])).size).toBe(1);
     expect(new Set(post.mock.calls.map((call) => decodeJwt(call[2]).jti)).size).toBe(3);
   });
-  it('stops when the budget or the completion retry limit is exhausted', async () => {
+  it('skips expired requests and makes one delivery attempt per invocation', async () => {
     post.mockResolvedValue({});
     await expect(write(done, () => 0)).rejects.toThrow('unacknowledged');
     expect(post).not.toHaveBeenCalled();
     await expect(write(done, () => 1000)).rejects.toThrow('unacknowledged');
-    expect(post).toHaveBeenCalledTimes(3);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });
