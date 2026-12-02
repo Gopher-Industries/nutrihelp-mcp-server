@@ -12,7 +12,9 @@ import { createRevocationChecker } from './auth/revocation.ts';
 import { missingScopeFor } from './auth/scopes.ts';
 import { createUpstreamCredentialProvider } from './auth/upstreamToken.ts';
 import { createHttpApp } from './transport/http.ts';
-import { AUDIT_ENQUEUE_NOT_IMPLEMENTED, registerTools } from './tools/registry.ts';
+import { createAuditWriter } from './audit/logger.ts';
+import { createAuditOutbox } from './audit/outbox.ts';
+import { registerTools } from './tools/registry.ts';
 
 import { connectKeyValue, type KeyValueConnection } from './upstream/client.ts';
 import { ConfirmationError } from './errors.ts';
@@ -33,7 +35,11 @@ export async function connectConfirmationStore(
     throw new ConfirmationError('confirmation_store_unavailable');
   }
   try {
-    return { ...createConfirmationStore(connection, options), close: connection.close };
+    return {
+      ...createConfirmationStore(connection, options),
+      commandPort: connection,
+      close: connection.close,
+    };
   } catch (error) {
     connection.close();
     throw error;
@@ -110,12 +116,34 @@ export async function startServer() {
     },
   });
 
+  const auditUrl = new URL('/api/security-events/mcp', config.nutrihelpApiBaseUrl).href;
+  const deliverAudit = createAuditWriter(auditUrl, config.clientId, config.clientAssertionKey);
   const leaseMs = config.requestDeadlineMs + 1_000;
-  const confirmations = await connectConfirmationStore(config.redisUrl, {
+  const { commandPort, ...confirmations } = await connectConfirmationStore(config.redisUrl, {
     leaseMs,
     lifetimeMs: Math.max(300_000, leaseMs),
   });
+  let stopWorker: (() => void) | undefined;
+  const closeStores = () => {
+    stopWorker?.();
+    confirmations.close();
+  };
   try {
+    const outbox = createAuditOutbox(
+      commandPort,
+      JSON.stringify([auditUrl, config.clientId]),
+      deliverAudit,
+      (notice) => {
+        console.error(
+          JSON.stringify({
+            level: notice.code === 'audit_completion_acknowledged' ? 'info' : 'error',
+            channel: 'operational',
+            ...notice,
+          })
+        );
+      }
+    );
+    stopWorker = outbox.start();
     const app = createHttpApp({
       factory: (ctx, authorizationFor) => {
         const server = new McpServer({
@@ -146,10 +174,7 @@ export async function startServer() {
             console.error(JSON.stringify({ level: 'warn', channel: 'operational', ...event }));
           },
           resourceMetadataUrl,
-          // Step 5 of the mandatory order, NAMED AND EMPTY. `src/audit/logger.ts` does not exist,
-          // so every dispatch reaching a tool today has no durable audit record behind it. Stated
-          // here rather than omitted: a composition that skips the field would read as satisfied.
-          auditEnqueue: AUDIT_ENQUEUE_NOT_IMPLEMENTED,
+          auditEnqueue: outbox.write,
         });
 
         return server;
@@ -173,14 +198,6 @@ export async function startServer() {
         console.error(JSON.stringify({ level: 'error', msg: error.message }));
       },
     });
-    // Said once at startup, loudly, because the placeholder wired as `auditEnqueue` above resolves
-    // without recording anything and nothing else in a running process would reveal that.
-    console.warn(
-      JSON.stringify({
-        level: 'warn',
-        msg: 'audit enqueue is a placeholder: tool calls are dispatched WITHOUT a durable audit record. Do not deploy this build.',
-      })
-    );
     const listener = app.listen(config.port, () => {
       console.log(JSON.stringify({ level: 'info', msg: 'listening', port: config.port }));
     });
@@ -189,15 +206,15 @@ export async function startServer() {
     };
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
-    listener.once('error', confirmations.close);
+    listener.once('error', closeStores);
     listener.once('close', () => {
-      confirmations.close();
+      closeStores();
       process.removeListener('SIGINT', shutdown);
       process.removeListener('SIGTERM', shutdown);
     });
     return { listener, upstreamCredentialProvider, confirmations };
   } catch (error) {
-    confirmations.close();
+    closeStores();
     throw error;
   }
 }
