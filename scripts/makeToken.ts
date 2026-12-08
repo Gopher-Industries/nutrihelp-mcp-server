@@ -105,16 +105,16 @@ export async function makeToken(options: MakeTokenOptions): Promise<string> {
   // Omission branches stay in claim order so a negative token differs only by the claim left out.
   let unsigned = new SignJWT({
     scope: scopes.join(' '),
+    ...(sub === null ? {} : { sub }),
     ...(clientId === null ? {} : { client_id: clientId }),
     ...(grantId === null ? {} : { grant_id: grantId }),
+    ...(jti === null ? {} : { jti }),
     ...(type === null ? {} : { type }),
     ...claims,
   }).setProtectedHeader({ alg: key.alg, kid });
 
   if (iss !== null) unsigned = unsigned.setIssuer(iss);
   if (aud !== null) unsigned = unsigned.setAudience(aud);
-  if (sub !== null) unsigned = unsigned.setSubject(sub);
-  if (jti !== null) unsigned = unsigned.setJti(jti);
   unsigned = unsigned.setIssuedAt();
   if (exp !== null) unsigned = unsigned.setExpirationTime(exp);
 

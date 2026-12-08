@@ -15,6 +15,8 @@ export const ACCEPTED_SIGNING_ALGORITHM = 'RS256';
 /** Distinguishes an MCP access token from other NutriHelp tokens. */
 export const MCP_ACCESS_TOKEN_TYPE = 'mcp_access';
 
+const IDENTITY_CLAIMS = ['sub', 'client_id', 'grant_id', 'jti'] as const;
+
 /** Injected so tests can substitute a fetcher without mocking this module. */
 export type KeySetFetch = FetchImplementation;
 
@@ -118,7 +120,7 @@ export function createTokenValidator(options: TokenValidatorOptions): TokenValid
       issuer: options.expectedIssuer,
       audience: options.expectedAudience,
       // jose only checks expiry when the claim is present; listing it here rejects tokens without one.
-      requiredClaims: ['type', 'exp', 'sub', 'client_id', 'grant_id', 'jti'],
+      requiredClaims: ['type', 'exp', ...IDENTITY_CLAIMS],
     });
 
     if (payload.type !== MCP_ACCESS_TOKEN_TYPE) {
@@ -128,6 +130,18 @@ export function createTokenValidator(options: TokenValidatorOptions): TokenValid
         'type',
         'mismatch'
       );
+    }
+
+    for (const claim of IDENTITY_CLAIMS) {
+      const value = payload[claim];
+      if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new errors.JWTClaimValidationFailed(
+          `"${claim}" must be a non-empty string`,
+          payload,
+          claim,
+          'check_failed'
+        );
+      }
     }
 
     return payload;

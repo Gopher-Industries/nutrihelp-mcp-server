@@ -179,6 +179,22 @@ describe('token validator', () => {
     });
   });
 
+  describe.each(['sub', 'client_id', 'grant_id', 'jti'])('the %s identity claim', (claim) => {
+    it.each([
+      ['an empty string', ''],
+      ['whitespace only', ' \t'],
+      ['a number', 42],
+      ['null', null],
+    ] as const)('rejects %s', async (_description, value) => {
+      const signed = await token({ claims: { [claim]: value } });
+      await expect(validator().validate(signed)).rejects.toMatchObject({
+        code: 'ERR_JWT_CLAIM_VALIDATION_FAILED',
+        claim,
+        reason: 'check_failed',
+      });
+    });
+  });
+
   it.each([
     ['sub', { sub: null, claims: { sub: 'user' } }],
     ['client_id', { clientId: null, claims: { client_id: 'client' } }],
