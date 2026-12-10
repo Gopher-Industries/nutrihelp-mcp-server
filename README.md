@@ -11,8 +11,8 @@ Built on `main` and not deployed anywhere. The request path is in place end to e
 token validation against published JWKS, live grant introspection on every request, the
 tool-to-scope map, RFC 8693 token exchange with an in-process upstream credential cache, one
 tool (`nutrition_lookup`), and the Redis-backed confirmation store that write tools will use.
-**Audit is a placeholder that records nothing**: tool calls are dispatched without a durable
-audit record, and the server says so in a warning at startup.
+Tool dispatch requires a backend acknowledgement for its initial audit record. Final
+outcomes are queued in shared Redis for delivery to the backend.
 
 | Area                                | State                                                                                                                                                |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -845,9 +845,29 @@ The backend receives the SHA-256 digest as Idempotency-Key and the exchanged cre
 Backend errors never return their body; 401/403 are upstream failures, not login challenges.
 Completed results and replays expose only the receipt id and status.
 
-The registry still has the documented non-durable audit placeholder. Do not enable live
-writes until the team has supplied durable audit and enabled the backend endpoint.
-The existing Redis CI job runs both confirmation-store and record-meal integration suites.
+Tool dispatch posts a signed event to `/api/security-events/mcp` on the configured backend.
+The backend needs its audit migration, matching audit endpoint audience and the MCP service's registered public key.
+The registry waits for acknowledgement of the same event ID and `started` phase before exchanging a credential or calling a business endpoint.
+After dispatch, the MCP service saves the completed audit event in shared Redis before attempting delivery, including when the tool failed or its deadline expired. The queue stores the redacted event and its retry bookkeeping. The worker signs each attempt afresh and removes the event only after the backend acknowledges the same event ID and completion phase. Independent workers share reservations. An interrupted attempt becomes eligible again after 5 seconds, then 10, 20 and so on up to 5 minutes. An unacknowledged event remains pending across MCP restarts. Duplicate deliveries are safe with the idempotent intake in backend PR #21. A retry only sends an audit event.
+
+#### Staging and production operations
+
+- Use persistent Redis with a no-eviction policy and sufficient capacity. Keep the same Redis database, backend endpoint and client ID across MCP restarts. Drain or migrate pending entries before changing them. Redis data loss can lose pending events.
+- Forward structured operational logs to an access-controlled store outside the MCP host and retain them for **at least 90 days**. Route alerts to the MCP service owner for `audit_outbox_unavailable`, `mcp_audit_completion_undelivered_total` (enqueue failure), and unresolved `audit_completion_retry_pending` events. Resolve delivery alerts on `audit_completion_acknowledged` for the same event ID. The backend is the authoritative record.
+- A process can stop after the business operation and before saving its outcome. Schedule the following read-only check against the backend and alert the MCP owner on results. Use a grace period exceeding the configured request deadline and normal delivery lag (10 minutes shown). Investigate by event ID. Never rerun a business operation to fill a gap.
+
+```sql
+SELECT s.event_id, s.received_at
+FROM public.mcp_audit_events AS s
+WHERE s.phase = 'started'
+  AND s.received_at < now() - interval '10 minutes'
+  AND NOT EXISTS (
+    SELECT 1 FROM public.mcp_audit_events AS c
+    WHERE c.event_id = s.event_id AND c.phase = 'completion'
+  );
+```
+
+Before release, exercise an intake outage in staging and verify the off-host log, owner notification, eventual backend completion and alert resolution. The deployment owner configures the log drain, retention, scheduled check and notification destination.
 
 The module at `src/consent/confirmation.ts` retains the `pending` / `in_progress` /
 `done` state model. It accepts a local `{ eval }` port and does not import the
